@@ -7,8 +7,16 @@ from ctypes import wintypes
 from PySide6.QtCore import Qt, QTimer, QAbstractNativeEventFilter, QSettings
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QLabel, QVBoxLayout, QSystemTrayIcon, QMenu,
-    QStyle, QInputDialog, QMessageBox, QCheckBox,
+    QApplication,
+    QWidget,
+    QLabel,
+    QVBoxLayout,
+    QSystemTrayIcon,
+    QMenu,
+    QStyle,
+    QInputDialog,
+    QMessageBox,
+    QCheckBox,
 )
 
 APP_NAME = "EyeRest"
@@ -57,15 +65,26 @@ LANGUAGES = {
     },
 }
 
+# Keep automatic lid detection disabled until the Windows notification values
+# are verified on the target laptop. Manual tray pause remains available.
 ENABLE_LID_DETECTION = False
-GUID_LIDSWITCH_STATE_CHANGE = uuid.UUID("{BA3E0F4D-B817-4094-A2D1-D56379E6A0F3}")
+
+# Windows power notification: lid switch state changed.
+GUID_LIDSWITCH_STATE_CHANGE = uuid.UUID(
+    "{BA3E0F4D-B817-4094-A2D1-D56379E6A0F3}"
+)
 WM_POWERBROADCAST = 0x0218
 PBT_POWERSETTINGCHANGE = 0x8013
 DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000
 
 
 class GUID(ctypes.Structure):
-    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
 
 
 def uuid_to_guid(value):
@@ -73,15 +92,30 @@ def uuid_to_guid(value):
 
 
 class POWERBROADCAST_SETTING(ctypes.Structure):
-    _fields_ = [("PowerSetting", GUID), ("DataLength", wintypes.DWORD), ("Data", ctypes.c_ubyte * 1)]
+    # Data is a variable-length field in the Windows structure. We only read
+    # its first byte, after checking DataLength.
+    _fields_ = [
+        ("PowerSetting", GUID),
+        ("DataLength", wintypes.DWORD),
+        ("Data", ctypes.c_ubyte * 1),
+    ]
 
 
 class MSG(ctypes.Structure):
-    _fields_ = [("hwnd", wintypes.HWND), ("message", wintypes.UINT), ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM), ("time", wintypes.DWORD), ("pt_x", ctypes.c_long), ("pt_y", ctypes.c_long)]
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt_x", ctypes.c_long),
+        ("pt_y", ctypes.c_long),
+    ]
 
 
 class LidEventFilter(QAbstractNativeEventFilter):
     """Reads Windows WM_POWERBROADCAST lid-state notifications."""
+
     def __init__(self, callback):
         super().__init__()
         self.callback = callback
@@ -89,18 +123,43 @@ class LidEventFilter(QAbstractNativeEventFilter):
 
     def nativeEventFilter(self, event_type, message):
         try:
+            # PySide6 exposes the native MSG pointer as an integer-like value.
             address = int(message)
             if not address:
                 return False, 0
-            msg = ctypes.cast(ctypes.c_void_p(address), ctypes.POINTER(MSG)).contents
-            if msg.message == WM_POWERBROADCAST and msg.wParam == PBT_POWERSETTINGCHANGE and msg.lParam:
-                setting = ctypes.cast(ctypes.c_void_p(msg.lParam), ctypes.POINTER(POWERBROADCAST_SETTING)).contents
-                actual_guid = ctypes.string_at(ctypes.addressof(setting.PowerSetting), ctypes.sizeof(GUID))
-                expected_guid = ctypes.string_at(ctypes.addressof(self.target_guid), ctypes.sizeof(GUID))
+
+            msg = ctypes.cast(
+                ctypes.c_void_p(address), ctypes.POINTER(MSG)
+            ).contents
+
+            if (
+                msg.message == WM_POWERBROADCAST
+                and msg.wParam == PBT_POWERSETTINGCHANGE
+                and msg.lParam
+            ):
+                setting = ctypes.cast(
+                    ctypes.c_void_p(msg.lParam),
+                    ctypes.POINTER(POWERBROADCAST_SETTING),
+                ).contents
+
+                actual_guid = ctypes.string_at(
+                    ctypes.addressof(setting.PowerSetting), ctypes.sizeof(GUID)
+                )
+                expected_guid = ctypes.string_at(
+                    ctypes.addressof(self.target_guid), ctypes.sizeof(GUID)
+                )
+
                 if actual_guid == expected_guid and setting.DataLength >= 1:
-                    self.callback(setting.Data[0] == 0)
-        except Exception:
+                    # Microsoft GUID_LIDSWITCH_STATE_CHANGE: 0 = closed, 1 = open.
+                    is_closed = (setting.Data[0] == 0)
+                    self.callback(is_closed)
+        except (ValueError, TypeError, OSError, ctypes.ArgumentError):
+            # Never allow malformed/unexpected native messages to crash Qt.
             pass
+        except Exception:
+            # Native event filters must not leak Python exceptions into Qt.
+            pass
+
         return False, 0
 
 
@@ -112,9 +171,11 @@ class RestWindow(QWidget):
         self.is_lid_closed = is_lid_closed
         self.translate = translate
         self.finished_normally = False
+
         self.setWindowTitle("EyeRest - Rest")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setStyleSheet("QWidget { background: #101827; color: #f8fafc; } QLabel#subtle { color: #aab6c8; }")
+
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title = QLabel()
@@ -136,6 +197,7 @@ class RestWindow(QWidget):
         layout.addWidget(self.message)
         layout.addSpacing(28)
         layout.addWidget(self.status)
+
         self.update_clock()
         self.set_language()
         self.timer = QTimer(self)
@@ -190,24 +252,22 @@ def startup_command():
     script = os.path.abspath(sys.argv[0])
     return f'"{python_exe}" "{script}" --startup'
 
-
 def get_autostart_enabled():
     if sys.platform != "win32":
         return False
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, winreg.KEY_READ) as key:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ) as key:
             value, _ = winreg.QueryValueEx(key, APP_NAME)
         return "--startup" in value
     except (OSError, FileNotFoundError):
         return False
 
-
 def set_autostart_enabled(enabled):
     if sys.platform != "win32":
         raise OSError("Windows only")
     import winreg
-    path = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+    path = r"Software\Microsoft\Windows\CurrentVersion\Run"
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
             winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, startup_command())
@@ -225,6 +285,7 @@ class EyeRest:
         self.language = "zh"
         self.settings = QSettings("EyeRest", "EyeRest")
         self.is_startup_launch = "--startup" in sys.argv[1:]
+
         self.work_seconds = WORK_MINUTES_DEFAULT * 60
         self.rest_seconds = REST_MINUTES_DEFAULT * 60
         self.remaining = self.work_seconds
@@ -233,20 +294,28 @@ class EyeRest:
         self.resting = False
         self.rest_window = None
         self.quitting = False
+
         self.power_notification_handle = None
         self.lid_filter = None
         self.notification_window = None
         self.lid_registration_error = None
+
+        # Create the native window before subscribing to Windows power events.
         self.notification_window = QWidget()
         self.notification_window.setWindowTitle("EyeRest power notification host")
         self.notification_window.winId()
         self.register_lid_notifications()
+
         self.timer = QTimer()
         self.timer.timeout.connect(self.tick)
         self.timer.start(1000)
+
         self.tray = QSystemTrayIcon(self.app)
-        self.tray.setIcon(self.app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
+        self.tray.setIcon(
+            self.app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        )
         self.tray.setToolTip("EyeRest")
+
         self.menu = QMenu()
         self.status_action = QAction(self.menu)
         self.status_action.setEnabled(False)
@@ -284,11 +353,14 @@ class EyeRest:
         self.quit_action.triggered.connect(self.quit)
         self.menu.addAction(self.quit_action)
         self.apply_language()
+
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.tray_clicked)
         self.tray.show()
         self.refresh_status()
         QTimer.singleShot(450, self.show_launch_message)
+
+        # Show warnings only after the tray icon exists.
         if self.lid_registration_error:
             self.tray_message("合盖检测不可用", self.lid_registration_error)
 
@@ -300,6 +372,7 @@ class EyeRest:
             return
         if not self.settings.value("show_welcome", True, type=bool):
             return
+
         box = QMessageBox()
         box.setWindowTitle(APP_NAME)
         box.setIcon(QMessageBox.Icon.Information)
@@ -350,21 +423,34 @@ class EyeRest:
         if not ENABLE_LID_DETECTION:
             self.lid_registration_error = None
             return
+
         if sys.platform != "win32":
             self.lid_registration_error = "合盖通知仅支持 Windows。"
             return
+
         try:
             user32 = ctypes.WinDLL("user32", use_last_error=True)
             register = user32.RegisterPowerSettingNotification
             register.restype = wintypes.HANDLE
-            register.argtypes = [wintypes.HANDLE, ctypes.POINTER(GUID), wintypes.DWORD]
+            register.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(GUID),
+                wintypes.DWORD,
+            ]
+
             guid = uuid_to_guid(GUID_LIDSWITCH_STATE_CHANGE)
             hwnd = wintypes.HWND(int(self.notification_window.winId()))
             handle = register(hwnd, ctypes.byref(guid), DEVICE_NOTIFY_WINDOW_HANDLE)
+
             if not handle:
                 error_code = ctypes.get_last_error()
-                self.lid_registration_error = ("Windows 未能注册合盖通知。" f" Windows 错误代码：{error_code}。" "部分设备或固件可能不提供合盖状态通知。")
+                self.lid_registration_error = (
+                    "Windows 未能注册合盖通知。"
+                    f" Windows 错误代码：{error_code}。"
+                    "部分设备或固件可能不提供合盖状态通知。"
+                )
                 return
+
             self.power_notification_handle = handle
             self.lid_filter = LidEventFilter(self.on_lid_changed)
             self.app.installNativeEventFilter(self.lid_filter)
@@ -387,6 +473,7 @@ class EyeRest:
             except Exception:
                 pass
             self.lid_filter = None
+
         if self.power_notification_handle:
             try:
                 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -397,6 +484,7 @@ class EyeRest:
             except Exception:
                 pass
             self.power_notification_handle = None
+
         if self.notification_window is not None:
             try:
                 self.notification_window.close()
@@ -406,7 +494,12 @@ class EyeRest:
             self.notification_window = None
 
     def tray_message(self, title, message):
-        self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3000)
+        self.tray.showMessage(
+            title,
+            message,
+            QSystemTrayIcon.MessageIcon.Information,
+            3000,
+        )
 
     def tray_clicked(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -431,7 +524,9 @@ class EyeRest:
             self.refresh_status()
             return
         if self.resting:
+            # RestWindow owns the rest countdown.
             return
+
         self.remaining -= 1
         if self.remaining <= 0:
             self.start_rest()
@@ -439,8 +534,12 @@ class EyeRest:
 
     def toggle_pause(self):
         if self.resting:
-            self.tray_message(APP_NAME, self.t("rest_block_pause"))
+            self.tray_message(
+                APP_NAME,
+                self.t("rest_block_pause"),
+            )
             return
+
         self.paused_by_user = not self.paused_by_user
         self.pause_action.setText(self.t("resume") if self.paused_by_user else self.t("pause"))
         self.refresh_status()
@@ -448,8 +547,14 @@ class EyeRest:
     def start_rest(self):
         if self.resting or self.lid_closed or self.quitting:
             return
+
         self.resting = True
-        self.rest_window = RestWindow(self.rest_seconds, self.end_rest, lambda: self.lid_closed, self.t)
+        self.rest_window = RestWindow(
+            self.rest_seconds,
+            self.end_rest,
+            lambda: self.lid_closed,
+            self.t,
+        )
         self.rest_window.showFullScreen()
         self.rest_window.raise_()
         self.rest_window.activateWindow()
@@ -460,18 +565,36 @@ class EyeRest:
         self.rest_window = None
         self.remaining = self.work_seconds
         self.refresh_status()
+
         if not completed and not self.quitting:
-            self.tray_message(APP_NAME, self.t("rest_ended"))
+            self.tray_message(
+                APP_NAME,
+                self.t("rest_ended"),
+            )
 
     def set_work_time(self):
-        value, ok = QInputDialog.getInt(None, self.t("work_dialog"), self.t("work_prompt"), self.work_seconds // 60, 1, 240)
+        value, ok = QInputDialog.getInt(
+            None,
+            self.t("work_dialog"),
+            self.t("work_prompt"),
+            self.work_seconds // 60,
+            1,
+            240,
+        )
         if ok:
             self.work_seconds = value * 60
             self.remaining = self.work_seconds
             self.refresh_status()
 
     def set_rest_time(self):
-        value, ok = QInputDialog.getInt(None, self.t("rest_dialog"), self.t("rest_prompt"), self.rest_seconds // 60, 1, 60)
+        value, ok = QInputDialog.getInt(
+            None,
+            self.t("rest_dialog"),
+            self.t("rest_prompt"),
+            self.rest_seconds // 60,
+            1,
+            60,
+        )
         if ok:
             self.rest_seconds = value * 60
             self.refresh_status()
@@ -481,10 +604,12 @@ class EyeRest:
             return
         self.quitting = True
         self.timer.stop()
+
         if self.rest_window is not None:
             window = self.rest_window
             self.rest_window = None
             window.close()
+
         self.cleanup_power_notifications()
         self.tray.hide()
         self.app.quit()
@@ -493,10 +618,17 @@ class EyeRest:
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+
     if not QSystemTrayIcon.isSystemTrayAvailable():
-        QMessageBox.critical(None, APP_NAME, LANGUAGES["zh"]["tray_unavailable"])
+        QMessageBox.critical(
+            None,
+            APP_NAME,
+            LANGUAGES["zh"]["tray_unavailable"],
+        )
         return 1
+
     program = EyeRest(app)
+    # Keep a strong reference for the full Qt event-loop lifetime.
     app._eyerest_program = program
     return app.exec()
 
